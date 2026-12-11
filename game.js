@@ -80,6 +80,8 @@ function newGame(league, me) {
     market: [],
     live: null,
   };
+  applyTransfers();
+  G.xi = autoXI(G.teams[me], G.form);
   refreshMarket();
   save();
 }
@@ -96,9 +98,29 @@ const me = () => G.teams[G.me];
 const teamForm = (t) => (t.id === G.me ? G.form : '4-4-2');
 const teamTac = (t) => (t.id === G.me ? G.tac : 'balance');
 
+const slotPos = (f) => POS.flatMap((p, i) => Array(FORM[f][i]).fill(p));
+
+function autoXI(t, f) {
+  return POS.flatMap((p, i) => t.players.filter((x) => x.pos === p).sort((a, b) => b.r - a.r).slice(0, FORM[f][i])).map((p) => p.id);
+}
+
 function lineup(t, f) {
-  const need = FORM[f];
-  return POS.flatMap((p, i) => t.players.filter((x) => x.pos === p).sort((a, b) => b.r - a.r).slice(0, need[i]));
+  const manual = t.id === G.me && G.xi && G.xi.length === 11 && G.xi.every((id) => t.players.some((p) => p.id === id));
+  const sp = slotPos(f);
+  return (manual ? G.xi : autoXI(t, f)).map((id, i) => {
+    const p = t.players.find((x) => x.id === id);
+    return { ...p, pos: sp[i], r: p.r - (p.pos !== sp[i] ? 8 : 0) };
+  });
+}
+
+function applyTransfers() {
+  (typeof TRANSFERS === 'undefined' ? [] : TRANSFERS).forEach(([name, club]) => {
+    const to = G.teams.find((t) => t.name === club);
+    G.teams.forEach((t) => {
+      const p = t.players.find((x) => x.name === name);
+      if (p && to && to !== t) { t.players = t.players.filter((x) => x !== p); to.players.push(p); }
+    });
+  });
 }
 
 function strength(t) {
@@ -224,6 +246,20 @@ function newSeason() {
   render();
 }
 
+function pickSlot(kind, id) {
+  const a = S.sel, b = { kind, id };
+  if (!a || (a.kind === b.kind && a.kind === 'bench') || (a.kind === b.kind && a.id === b.id)) {
+    S.sel = a && a.kind === kind && a.id === id ? null : b;
+    return render();
+  }
+  const xi = G.xi;
+  if (a.kind === 'slot' && b.kind === 'slot') [xi[+a.id], xi[+b.id]] = [xi[+b.id], xi[+a.id]];
+  else if (a.kind === 'slot') xi[+a.id] = b.id;
+  else xi[+b.id] = a.id;
+  S.sel = null;
+  save(); render();
+}
+
 function train(id) {
   const p = me().players.find((x) => x.id === id);
   const c = trainCost(p);
@@ -240,6 +276,7 @@ function sell(id) {
   if (!p || t.players.filter((x) => x.pos === p.pos).length <= MIN_POS[p.pos]) return;
   t.budget += Math.round(price(p) * 0.7);
   t.players = t.players.filter((x) => x.id !== id);
+  if (G.xi.includes(id)) G.xi = autoXI(t, G.form);
   save(); render();
 }
 
@@ -294,10 +331,28 @@ function viewMatch() {
       <ul class="results">${last.list.map((r) => `<li class="${r.h === G.me || r.a === G.me ? 'mine' : ''}"><span>${G.teams[r.h].name}</span><b>${r.gh} – ${r.ga}</b><span>${G.teams[r.a].name}</span></li>`).join('')}</ul></section>` : ''}`;
 }
 
+function viewLineup() {
+  const t = me(), L = lineup(t, G.form), ids = new Set(L.map((p) => p.id));
+  const sel = S.sel, short = (p) => p.name.split(' ').slice(-1)[0];
+  let k = 0;
+  const slots = FORM[G.form].flatMap((cnt, li) => Array.from({ length: cnt }, (_, j) => [k++, li, j, cnt]));
+  const bench = t.players.filter((p) => !ids.has(p.id)).sort((a, b) => POS.indexOf(a.pos) - POS.indexOf(b.pos) || b.r - a.r);
+  return `<section class="panel"><h2>Susunan pemain</h2>
+    <div class="row"><label>Formasi<select data-sel="form">${Object.keys(FORM).map((f) => `<option ${f === G.form ? 'selected' : ''}>${f}</option>`).join('')}</select></label>
+      <button class="ghost" data-act="auto">Susun otomatis</button></div>
+    <p class="muted">Ketuk satu pemain, lalu ketuk pemain lain atau cadangan untuk menukar. Salah posisi: rating -8.</p>
+    <div class="lineup">${slots.map(([i, li, j, cnt]) => {
+      const p = L[i], o = t.players.find((x) => x.id === p.id);
+      return `<button class="slot ${sel && sel.kind === 'slot' && +sel.id === i ? 'sel' : ''} ${o.pos !== p.pos ? 'bad' : ''}" style="left:${((j + 1) / (cnt + 1)) * 100}%;top:${88 - li * 26}%" data-act="pick" data-kind="slot" data-id="${i}"><b>${p.r}</b><span>${short(p)}</span><em>${p.pos}</em></button>`;
+    }).join('')}</div>
+    <h2>Cadangan</h2>
+    <div class="bench">${bench.map((p) => `<button class="chip ${sel && sel.kind === 'bench' && sel.id === p.id ? 'sel' : ''}" data-act="pick" data-kind="bench" data-id="${p.id}">${p.pos} ${p.r} ${short(p)}</button>`).join('')}</div></section>`;
+}
+
 function viewSquad() {
   const t = me();
   const xi = new Set(lineup(t, G.form).map((p) => p.id));
-  return `<section class="panel"><h2>Skuad · kas ${t.budget} jt</h2>
+  return viewLineup() + `<section class="panel"><h2>Skuad · kas ${t.budget} jt</h2>
     <p class="muted">Latih: +1 rating, sekali per pemain tiap pekan. Jual: 70% harga pasar.</p>
     <div class="scroll"><table><thead><tr><th>Pemain</th><th>Pos</th><th>Rtg</th><th>Usia</th><th></th></tr></thead><tbody>
     ${POS.flatMap((pos) => t.players.filter((p) => p.pos === pos).sort((a, b) => b.r - a.r)).map((p) => `
@@ -359,6 +414,8 @@ document.addEventListener('click', (e) => {
     start: () => { newGame(S.league, +id); render(); },
     league: () => { S.league = id || null; render(); },
     play: playWeek,
+    pick: () => pickSlot(b.dataset.kind, id),
+    auto: () => { G.xi = autoXI(me(), G.form); S.sel = null; save(); render(); },
     season: newSeason,
     train: () => train(id),
     sell: () => sell(id),
@@ -369,7 +426,11 @@ document.addEventListener('click', (e) => {
 
 document.addEventListener('change', (e) => {
   const s = e.target.dataset.sel;
-  if (s) { G[s] = e.target.value; save(); }
+  if (s) {
+    G[s] = e.target.value;
+    if (s === 'form') { G.xi = autoXI(me(), G.form); S.sel = null; }
+    save(); render();
+  }
 });
 
 load();
